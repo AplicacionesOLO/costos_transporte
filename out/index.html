@@ -193,12 +193,13 @@ for(let i=0;i<N;i++){const v=L.v[i],cap=VCAP[v];if(!(cap>0))continue;CAPL[i]=TKG
 /* Prorrateo: peso cobrable = max(kg real, m³ × factor). Peso del reparto = peso cobrable × km del cliente
    (sin km -> km promedio del viaje; viaje sin km -> km promedio global).
    El Costo Benchmark de cada viaje (externo o flota propia) se reparte entre las líneas del viaje según ese peso. */
+let SINKM=false;   // excluir clientes sin km: su parte del costo se reparte entre el resto del viaje
 function computeCost(){
   const num=new Float64Array(NV),den=new Float64Array(NV),ws=new Float64Array(NV);
   let gn=0,gd=0;
   for(let i=0;i<N;i++){COB[i]=Math.max(KG[i],M3[i]*PAR.fvol);const k=KM[i];if(k===k){num[L.v[i]]+=COB[i]*k;den[L.v[i]]+=COB[i];gn+=COB[i]*k;gd+=COB[i]}}
   const glob=gd>0?gn/gd:0;
-  for(let i=0;i<N;i++){const v=L.v[i],k=KM[i];const km=k===k?k:(den[v]>0?num[v]/den[v]:glob);WK[i]=COB[i]*km;ws[v]+=WK[i]}
+  for(let i=0;i<N;i++){const v=L.v[i],k=KM[i];const km=k===k?k:(den[v]>0?num[v]/den[v]:glob);WK[i]=(SINKM&&!(k===k)&&den[v]>0)?0:COB[i]*km;ws[v]+=WK[i]}
   for(let i=0;i<N;i++){const v=L.v[i];if(!(ws[v]>0)){WK[i]=Q[i]}}
   ws.fill(0);for(let i=0;i<N;i++)ws[L.v[i]]+=WK[i];
   for(let i=0;i<N;i++){const v=L.v[i];CF[i]=ws[v]>0?WK[i]/ws[v]*VCOSTO[v]:0}
@@ -287,7 +288,7 @@ addMetric({id:'ctkm',label:'Costo / ton·km (₡)',get:g=>g.kmkgC>0?g.cf/(g.kmkg
 const MET=id=>METRICS.find(m=>m.id===id);
 
 /* ============================ FILTROS ============================ */
-const F={from:'',to:'',search:'',sets:{}};
+const F={from:'',to:'',search:'',sets:{},sinKm:false};
 let FILT=new Int32Array(0);
 const searchCache={};
 function computeSearchMask(){
@@ -305,6 +306,7 @@ function applyFilters(){
   const dC=DIMS.cliente.arr,dA=DIMS.articulo.arr,dV=DIMS.viaje.arr;
   for(let i=0;i<N;i++){
     if(!dayOk[L.d[i]])continue;
+    if(F.sinKm&&!(KM[i]===KM[i]))continue;   // excluir clientes sin km
     if(sm&&!(sm.cliente[dC[i]]||sm.articulo[dA[i]]||sm.viaje[dV[i]]))continue;
     let ok=true;for(let j=0;j<active.length;j++){if(!active[j][1].has(active[j][0][i])){ok=false;break}}
     if(ok)out.push(i);
@@ -806,7 +808,9 @@ addView({id:'calidad',title:'Calidad de datos',render(host){
   const ag=groupBy('articulo',FILT).filter(g=>AR.conf[CAT2AR[g.key]]==='baja').map(enrich);
   host.innerHTML=`<div class="grid kpis">${kpi('Líneas sin km de cliente',pct(FILT.length?sinKm/FILT.length:NaN),fmtN(sinKm)+' líneas')}${kpi('Líneas con peso/vol. confianza baja',pct(FILT.length?bajas/FILT.length:NaN),fmtN(bajas)+' líneas')}${kpi('Líneas sin peso o volumen',pct(FILT.length?sinPV/FILT.length:NaN),fmtN(sinPV)+' líneas')}${kpi('Kg en artículos de confianza baja',pct(t.kg?ag.reduce((a,g)=>a+g.kg,0)/t.kg:NaN),'del peso total')}</div>
   <div class="warn">Distancia = línea recta × ${META.factor} (supuesto, no medición). Costo por cliente/artículo = prorrateo por peso cobrable (máx. kg real, m³ × ${fmtN(PAR.fvol)}) × km. El costo es el Costo Benchmark del Resumen de rutas. El peso/volumen de artículos de confianza baja se estimó por familia o similitud de descripción. EPA y otras compañías están fuera de este análisis.</div>
-  <div class="grid cols2"><div><h3 style="margin:8px 0;font-size:13px">Clientes sin km (por peso)</h3><div id="q1"></div></div><div><h3 style="margin:8px 0;font-size:13px">Artículos con estimación de confianza baja (por volumen)</h3><div id="q2"></div></div></div>`;
+  <div class="grid cols2"><div><h3 style="margin:8px 0;font-size:13px">Clientes sin km (por peso) <button class="btn ghost" id="qkmx" style="margin-left:8px;font-size:12px;padding:2px 10px">⬇ Exportar CSV (${fmtN(cg.length)})</button></h3><div id="q1"></div></div><div><h3 style="margin:8px 0;font-size:13px">Artículos con estimación de confianza baja (por volumen)</h3><div id="q2"></div></div></div>`;
+  $('#qkmx').onclick=()=>downloadCSV('clientes-sin-km',['Id cliente','Nombre','Razón social','Agrupación','Vendedor','Ruta','Zona','Provincia','Cantón','Región','Estado geo','Latitud','Longitud','Cruce','Líneas','Kg','Viajes','Km ruta (completar)'],
+    [...cg].sort((a,b)=>b.kg-a.kg).map(g=>{const c=CAT2CL[g.key],vj=g.viajes;return [CL.id[c],CL.nombre[c],CL.rs[c],CL.agr[c],CL.vend[c],CL.ruta[c],CL.zona[c],CL.prov[c],CL.canton[c],CL.region[c],CL.geo[c],CL.lat[c],CL.lon[c],CL.cruce[c],g.lines,Math.round(g.kg),vj&&vj.size!=null?vj.size:vj,'']}));
   table($('#q1'),'q-clientes',[{k:'l',label:'Cliente',get:r=>r.label,trunc:true},{k:'cr',label:'Cruce',get:r=>CL.cruce[CAT2CL[r.key]],trunc:true},mcol('kg'),mcol('viajes')],cg,{sort:'kg',per:15,maxh:'420px'});
   table($('#q2'),'q-arts',[{k:'l',label:'Artículo',get:r=>r.label,trunc:true},mcol('u'),mcol('m3'),mcol('kg')],ag,{sort:'m3',per:15,maxh:'420px'});
 }});
@@ -848,6 +852,7 @@ function renderFilters(){
    <div class="field"><label>Agregar filtro</label><select id="fa"><option value="">+ Dimensión…</option>${DIM_ORDER.filter(d=>DIMS[d].filter).map(d=>`<option value="${d}">${esc(DIMS[d].label)}</option>`).join('')}</select></div>
    <div class="field"><label>BDF</label><button class="btn ghost" data-q="bdf" style="height:32px">${F.sets.bdf&&F.sets.bdf.size?F.sets.bdf.size+' seleccionados':'Todos'} ▾</button></div>
    <div class="field"><label>Grupo BDF</label><button class="btn ghost" data-q="bdfGrupo" style="height:32px">${F.sets.bdfGrupo&&F.sets.bdfGrupo.size?F.sets.bdfGrupo.size+' seleccionados':'Todos'} ▾</button></div>
+   <div class="field"><label>Clientes sin km</label><label style="display:flex;align-items:center;gap:6px;height:32px;font-weight:400;cursor:pointer"><input type="checkbox" id="fsk" ${F.sinKm?'checked':''}> Excluir</label></div>
    <div class="field"><label>Factor vol. (kg/m³)</label><input type="number" id="pv1" min="1" step="1" value="${PAR.fvol}" style="width:110px"></div>
    <div class="chips">${chips}</div>`;
   const parNum=s=>{s=String(s).replace(/[^\d,.]/g,'');
@@ -862,6 +867,7 @@ function renderFilters(){
     if(F.from&&F.to&&F.from>F.to){if(k==='from')F.to='';else F.from=''}   // la otra fecha quedó inconsistente: se limpia
     if(window.__OLO_FECHAS&&window.__OLO_FECHAS(F.from,F.to))return;   // web: cambia de mes si el rango está en otro
     refresh()};
+  $('#fsk').onchange=e=>{F.sinKm=SINKM=e.target.checked;computeCost();refresh()};
   $('#fd').onchange=e=>setF('from',e.target.value);$('#ft').onchange=e=>setF('to',e.target.value);
   let tm;$('#fs').oninput=e=>{clearTimeout(tm);tm=setTimeout(()=>{F.search=e.target.value;applyFilters();renderView()},250)};
   $('#fa').onchange=e=>{if(e.target.value)openPop(e.target.value,e.target);e.target.value=''};
@@ -897,7 +903,7 @@ function refresh(){applyFilters();renderFilters();renderView();if(typeof syncSha
 /* ---- Compartir: genera un HTML completo y autocontenido ---- */
 function shareState(){
   const sets={};Object.entries(F.sets).forEach(([id,st])=>{if(st.size)sets[id]=[...st].map(k=>DIMS[id].cats[k])});
-  return {par:{fvol:PAR.fvol},filters:{from:F.from,to:F.to,search:F.search,sets},view:CUR,
+  return {par:{fvol:PAR.fvol},filters:{from:F.from,to:F.to,search:F.search,sinKm:F.sinKm,sets},view:CUR,
     by:(SHARED&&SHARED.by)||('guardado '+new Date().toLocaleString('es-CR'))};
 }
 function syncShared(){try{document.getElementById('olo-shared').textContent=JSON.stringify({...shareState(),live:1})}catch(e){}}
@@ -922,7 +928,7 @@ function shareNow(){
   const sb=$('#shSys');if(sb)sb.onclick=()=>navigator.share({files:[file],title:'Tablero transporte Cofersa',text:'Tablero de transporte Cofersa (octubre 2026). Abrir el archivo con doble clic.'}).catch(()=>{});
 }
 $('#btnShare').onclick=()=>window.__OLO_SHARE_WEB?window.__OLO_SHARE_WEB():shareNow();
-$('#btnReset').onclick=()=>{F.from=F.to=F.search='';F.sets={};refresh()};
+$('#btnReset').onclick=()=>{F.from=F.to=F.search='';F.sets={};F.sinKm=SINKM=false;computeCost();refresh()};
 $('#btnTheme').onclick=()=>{const d=document.documentElement;const t=d.dataset.theme==='dark'?'':'dark';t?d.dataset.theme=t:d.removeAttribute('data-theme');try{localStorage.setItem('olo-theme',t)}catch(e){}};
 try{if(localStorage.getItem('olo-theme')==='dark')document.documentElement.dataset.theme='dark'}catch(e){}
 
@@ -938,7 +944,7 @@ window.OLO={
 };
 const h=(location.hash||'').slice(1);if(VIEWS.some(v=>v.id===h))CUR=h;
 if(window.__OLO_F0){F.from=window.__OLO_F0.from||'';F.to=window.__OLO_F0.to||''}   // web: fechas que vienen en el enlace (?desde=&hasta=)
-if(SHARED){try{const sf=SHARED.filters||{};F.from=sf.from||'';F.to=sf.to||'';F.search=sf.search||'';
+if(SHARED){try{const sf=SHARED.filters||{};F.from=sf.from||'';F.to=sf.to||'';F.search=sf.search||'';F.sinKm=SINKM=!!sf.sinKm;
   Object.entries(sf.sets||{}).forEach(([id,names])=>{const D=DIMS[id];if(!D)return;const st=new Set(names.map(n=>D.cats.indexOf(n)).filter(k=>k>=0));if(st.size)F.sets[id]=st});
   if(!h&&SHARED.view&&VIEWS.some(v=>v.id===SHARED.view))CUR=SHARED.view;computeCost();
   $('#foot').innerHTML+=' · copia '+esc(SHARED.by||'compartida');
